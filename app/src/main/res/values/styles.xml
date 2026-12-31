@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.IPTVBox" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:colorAccent">#38BDF8</item>
+    </style>
+</resources>
