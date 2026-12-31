@@ -45,14 +45,6 @@ class MainActivity : AppCompatActivity() {
             "https://raw.githubusercontent.com/vietng228/m3u/main/m3u.m3u",
             "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
         )
-        private val INTL_SOURCES = listOf(
-            "https://iptv-org.github.io/iptv/categories/movies.m3u" to "Quốc tế - Phim",
-            "https://iptv-org.github.io/iptv/categories/documentary.m3u" to "Quốc tế - Tài liệu",
-            "https://iptv-org.github.io/iptv/categories/news.m3u" to "Quốc tế - Tin tức",
-            "https://iptv-org.github.io/iptv/categories/kids.m3u" to "Quốc tế - Thiếu nhi",
-            "https://iptv-org.github.io/iptv/categories/entertainment.m3u" to "Quốc tế - Giải trí"
-        )
-        private const val MAX_INTL_PER_CATEGORY = 60
         private const val PREFS_NAME = "tv365_prefs"
         private const val KEY_FAVS = "fav_names"
         private const val KEY_LAST_NAME = "last_name"
@@ -343,32 +335,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                for ((url, groupName) in INTL_SOURCES) {
-                    try {
-                        val req = Request.Builder().url(url).build()
-                        val text = client.newCall(req).execute().use { it.body?.string() ?: "" }
-                        val (channels, _) = Parsers.parseM3U(
-                            text = text,
-                            groupOverride = groupName,
-                            maxChannels = MAX_INTL_PER_CATEGORY
-                        )
-                        merged = Parsers.mergePlaylists(merged, channels)
-                    } catch (_: Exception) {
-                    }
-                }
-
                 withContext(Dispatchers.Main) {
                     progressBar.visibility = View.GONE
                     allChannels = merged
                     visibleChannels = merged
                     val groups = mutableListOf(FAV_GROUP, ALL_GROUP)
-                    val otherGroups = merged.map { it.group }.distinct().sortedBy {
-                        when {
-                            it == "HTV" -> "0_HTV"
-                            it.startsWith("Quốc tế") -> "2_$it"
-                            else -> "1_$it"
-                        }
-                    }
+                    val otherGroups = merged.map { it.group }.distinct().sortedBy { if (it == "HTV") "0_HTV" else it }
                     groups.addAll(otherGroups)
                     groupAdapter.submit(groups)
                     channelAdapter.submit(visibleChannels)
