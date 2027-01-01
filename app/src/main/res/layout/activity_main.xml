@@ -162,20 +162,10 @@
             android:id="@+id/btnToggleFavorite"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
+            android:layout_marginBottom="10dp"
             android:backgroundTint="#0284C7"
             android:focusable="true"
             android:text="☆ Thêm vào Yêu thích"
-            android:textColor="#FFFFFF" />
-
-        <Button
-            android:id="@+id/btnToggleSubtitle"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="10dp"
-            android:backgroundTint="#0F766E"
-            android:focusable="true"
-            android:text="💬 Phụ đề: BẬT (ưu tiên Việt)"
             android:textColor="#FFFFFF" />
 
         <TextView
