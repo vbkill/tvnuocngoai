@@ -21,11 +21,12 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -37,6 +38,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity() {
 
@@ -48,7 +50,8 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "tv365_prefs"
         private const val KEY_FAVS = "fav_names"
         private const val KEY_LAST_NAME = "last_name"
-        private const val KEY_SUBTITLES_ENABLED = "subtitles_enabled"
+        private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 12; TV Box) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        private const val SOURCE_REFRESH_COOLDOWN_MS = 60_000L
         private const val FAV_GROUP = "★ Yêu thích"
         private const val ALL_GROUP = "Tất cả kênh"
     }
@@ -67,7 +70,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvChannelHeader: TextView
     private lateinit var tvEpgHeader: TextView
     private lateinit var btnToggleFavorite: Button
-    private lateinit var btnToggleSubtitle: Button
     private lateinit var progressBar: ProgressBar
 
     private lateinit var rvGroups: RecyclerView
@@ -78,7 +80,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var channelAdapter: ChannelAdapter
     private lateinit var epgAdapter: EpgAdapter
 
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
     private val uiHandler = Handler(Looper.getMainLooper())
     private val hideOsdRunnable = Runnable { osdBar.visibility = View.GONE }
 
@@ -87,12 +94,13 @@ class MainActivity : AppCompatActivity() {
     private var epgMap = mapOf<String, List<EpgProgram>>()
     private var currentGroup = ALL_GROUP
     private var currentIndex = 0
-    private var currentSourceAttempt = 0
     private var panelState = PanelState.NONE
     private val favorites = mutableSetOf<String>()
     private var pendingVoiceQuery: String? = null
     private var isLaunchingInternalIntent = false
-    private var subtitlesEnabled = true
+    private val triedUrls = mutableSetOf<String>()
+    private var isSearchingFallbackSource = false
+    private var lastSourceRefreshMs = 0L
 
     private val voiceLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -163,7 +171,6 @@ class MainActivity : AppCompatActivity() {
         val sp = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         favorites.clear()
         favorites.addAll(sp.getStringSet(KEY_FAVS, emptySet()) ?: emptySet())
-        subtitlesEnabled = sp.getBoolean(KEY_SUBTITLES_ENABLED, true)
     }
 
     private fun saveFavs() {
@@ -201,34 +208,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applySubtitlePreference() {
-        val exo = player ?: return
-        val params = exo.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
-            .setPreferredTextLanguages("vi", "en")
-            .build()
-        exo.trackSelectionParameters = params
-    }
-
-    private fun updateSubtitleButton() {
-        if (subtitlesEnabled) {
-            btnToggleSubtitle.text = "💬 Phụ đề: BẬT (ưu tiên Việt)"
-            btnToggleSubtitle.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#0F766E"))
-        } else {
-            btnToggleSubtitle.text = "💬 Phụ đề: TẮT"
-            btnToggleSubtitle.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#334155"))
-        }
-    }
-
-    private fun toggleSubtitle() {
-        subtitlesEnabled = !subtitlesEnabled
-        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_SUBTITLES_ENABLED, subtitlesEnabled).apply()
-        applySubtitlePreference()
-        updateSubtitleButton()
-        val msg = if (subtitlesEnabled) "Đã bật phụ đề (ưu tiên tiếng Việt nếu kênh hỗ trợ)" else "Đã tắt phụ đề"
-        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-    }
 
     private fun bindViews() {
         playerView = findViewById(R.id.playerView)
@@ -242,7 +221,6 @@ class MainActivity : AppCompatActivity() {
         tvChannelHeader = findViewById(R.id.tvChannelHeader)
         tvEpgHeader = findViewById(R.id.tvEpgHeader)
         btnToggleFavorite = findViewById(R.id.btnToggleFavorite)
-        btnToggleSubtitle = findViewById(R.id.btnToggleSubtitle)
         progressBar = findViewById(R.id.progressBar)
         rvGroups = findViewById(R.id.rvGroups)
         rvChannels = findViewById(R.id.rvChannels)
@@ -251,41 +229,135 @@ class MainActivity : AppCompatActivity() {
         btnToggleFavorite.setOnClickListener {
             allChannels.getOrNull(currentIndex)?.let { toggleFavorite(it) }
         }
-        btnToggleSubtitle.setOnClickListener { toggleSubtitle() }
-        updateSubtitleButton()
         findViewById<Button>(R.id.btnVoice).setOnClickListener { startVoiceSearch() }
         findViewById<Button>(R.id.btnSetDefault).setOnClickListener { openDefaultHomeSettings() }
     }
 
     private fun setupPlayer() {
-        player = ExoPlayer.Builder(this).build().also { exo ->
-            playerView.player = exo
-            applySubtitlePreference()
-            exo.addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    val ch = allChannels.getOrNull(currentIndex) ?: return
-                    val candidates = listOf(ch.url) + ch.backupUrls
-                    val nextAttempt = currentSourceAttempt + 1
-                    if (nextAttempt < candidates.size) {
-                        currentSourceAttempt = nextAttempt
-                        val nextUrl = candidates[nextAttempt]
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Nguồn lỗi, đang thử dự phòng ($nextAttempt) cho ${ch.name}...",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        exo.setMediaItem(MediaItem.fromUri(nextUrl))
-                        exo.prepare()
-                        exo.playWhenReady = true
-                    } else {
-                        Toast.makeText(
-                            this@MainActivity,
-                            "Không phát được ${ch.name} (có thể bị khóa DRM/ClearKey)",
-                            Toast.LENGTH_SHORT
-                        ).show()
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(USER_AGENT)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
+
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .build()
+            .also { exo ->
+                playerView.player = exo
+                exo.addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        val ch = allChannels.getOrNull(currentIndex) ?: return
+                        tryNextOrDiscoverSource(ch)
                     }
+                })
+            }
+    }
+
+    private fun collectCandidateUrls(ch: Channel, sourceList: List<Channel>): List<String> {
+        val baseKey = Parsers.baseChannelKey(ch.name)
+        val urls = LinkedHashSet<String>()
+        urls.add(ch.url)
+        urls.addAll(ch.backupUrls)
+        if (baseKey.isNotEmpty()) {
+            sourceList.forEach { other ->
+                if (Parsers.baseChannelKey(other.name) == baseKey) {
+                    urls.add(other.url)
+                    urls.addAll(other.backupUrls)
                 }
-            })
+            }
+        }
+        return urls.filter { it.isNotBlank() }
+    }
+
+    private fun tryPlayUrl(url: String) {
+        triedUrls.add(url)
+        player?.setMediaItem(MediaItem.fromUri(url))
+        player?.prepare()
+        player?.playWhenReady = true
+    }
+
+    private fun fetchAllPlaylists(defaultEpg: String): Pair<List<Channel>, String> {
+        var merged = listOf<Channel>()
+        var epgUrl = defaultEpg
+        for (url in M3U_SOURCES) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                val text = client.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string() ?: "" else ""
+                }
+                if (text.contains("#EXTINF:")) {
+                    val (channels, parsedEpg) = Parsers.parseM3U(text)
+                    if (parsedEpg.isNotEmpty()) epgUrl = parsedEpg
+                    merged = if (merged.isEmpty()) channels else Parsers.mergePlaylists(merged, channels)
+                }
+            } catch (_: Exception) {
+            }
+        }
+        return Pair(merged, epgUrl)
+    }
+
+    private fun tryNextOrDiscoverSource(ch: Channel) {
+        val nextLocal = collectCandidateUrls(ch, allChannels).firstOrNull { it !in triedUrls }
+        if (nextLocal != null) {
+            Toast.makeText(
+                this,
+                "Nguồn lỗi, đang tự chuyển nguồn dự phòng cho ${ch.name}...",
+                Toast.LENGTH_SHORT
+            ).show()
+            tryPlayUrl(nextLocal)
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        if (isSearchingFallbackSource || (now - lastSourceRefreshMs < SOURCE_REFRESH_COOLDOWN_MS)) {
+            Toast.makeText(
+                this,
+                "Không tìm thấy nguồn phát khả dụng cho ${ch.name}",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        isSearchingFallbackSource = true
+        lastSourceRefreshMs = now
+        val targetChannelKey = Parsers.baseChannelKey(ch.name)
+        Toast.makeText(
+            this,
+            "Đang tự động tìm nguồn phát mới cho ${ch.name}...",
+            Toast.LENGTH_SHORT
+        ).show()
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val (refreshed, _) = fetchAllPlaylists("")
+            withContext(Dispatchers.Main) {
+                isSearchingFallbackSource = false
+                if (refreshed.isNotEmpty()) {
+                    allChannels = Parsers.mergePlaylists(allChannels, refreshed)
+                    filterChannelsByGroup(currentGroup)
+                }
+                val current = allChannels.getOrNull(currentIndex) ?: return@withContext
+                if (Parsers.baseChannelKey(current.name) != targetChannelKey) return@withContext
+                val newlyFoundUrl = collectCandidateUrls(current, allChannels)
+                    .firstOrNull { it !in triedUrls }
+                if (newlyFoundUrl != null) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Đã tìm thấy nguồn mới cho ${current.name}, đang phát...",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    tryPlayUrl(newlyFoundUrl)
+                } else {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Tất cả nguồn của ${current.name} đều đang lỗi hoặc bị khóa DRM",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
         }
     }
 
@@ -321,19 +393,8 @@ class MainActivity : AppCompatActivity() {
         progressBar.visibility = View.VISIBLE
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                var merged = listOf<Channel>()
-                var epgUrl = "https://epg.io.vn/epg.xml"
-
-                for ((index, url) in M3U_SOURCES.withIndex()) {
-                    try {
-                        val req = Request.Builder().url(url).build()
-                        val text = client.newCall(req).execute().use { it.body?.string() ?: "" }
-                        val (channels, parsedEpg) = Parsers.parseM3U(text)
-                        if (parsedEpg.isNotEmpty()) epgUrl = parsedEpg
-                        merged = if (index == 0) channels else Parsers.mergePlaylists(merged, channels)
-                    } catch (_: Exception) {
-                    }
-                }
+                val (merged, epgUrl) = fetchAllPlaylists("https://epg.io.vn/epg.xml")
+                lastSourceRefreshMs = System.currentTimeMillis()
 
                 withContext(Dispatchers.Main) {
                     progressBar.visibility = View.GONE
@@ -397,10 +458,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playChannel(ch: Channel) {
-        currentSourceAttempt = 0
-        player?.setMediaItem(MediaItem.fromUri(ch.url))
-        player?.prepare()
-        player?.playWhenReady = true
+        triedUrls.clear()
+        isSearchingFallbackSource = false
+        tryPlayUrl(ch.url)
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_LAST_NAME, favKey(ch)).apply()
         showOsd(ch)
@@ -425,7 +485,6 @@ class MainActivity : AppCompatActivity() {
         if (allChannels.isEmpty()) return
         val ch = allChannels[currentIndex]
         updateFavoriteButton(ch)
-        updateSubtitleButton()
         tvEpgHeader.text = "Lịch phát sóng: ${ch.name}"
         val key = ch.tvgId.lowercase()
         val now = System.currentTimeMillis()
