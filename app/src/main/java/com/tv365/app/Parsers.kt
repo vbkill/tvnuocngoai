@@ -33,6 +33,7 @@ object Parsers {
         var epgUrl = DEFAULT_EPG
         val out = mutableListOf<Channel>()
         var pending: Channel? = null
+        val pendingHeaders = mutableMapOf<String, String>()
 
         for (raw in lines) {
             if (out.size >= maxChannels) break
@@ -48,6 +49,11 @@ object Parsers {
                     val name = if (idx >= 0) line.substring(idx + 1).trim() else "Kênh"
                     val rawGroup = getAttr(line, "group-title")
                     val group = groupOverride ?: normalizeGroup(rawGroup, name)
+                    pendingHeaders.clear()
+                    val inlineUa = getAttr(line, "http-user-agent")
+                    val inlineRef = getAttr(line, "http-referrer")
+                    if (inlineUa.isNotEmpty()) pendingHeaders["User-Agent"] = inlineUa
+                    if (inlineRef.isNotEmpty()) pendingHeaders["Referer"] = inlineRef
                     pending = Channel(
                         name = name,
                         tvgId = getAttr(line, "tvg-id"),
@@ -56,11 +62,29 @@ object Parsers {
                         url = ""
                     )
                 }
+                line.startsWith("#EXTVLCOPT:", ignoreCase = true) && pending != null -> {
+                    val opt = line.substringAfter(':').trim()
+                    val key = opt.substringBefore('=').trim().lowercase(Locale.ROOT)
+                    val value = opt.substringAfter('=', "").trim()
+                    if (value.isNotEmpty()) {
+                        when (key) {
+                            "http-user-agent" -> pendingHeaders["User-Agent"] = value
+                            "http-referrer", "http-referer" -> pendingHeaders["Referer"] = value
+                            "http-origin" -> pendingHeaders["Origin"] = value
+                        }
+                    }
+                }
                 !line.startsWith("#") && pending != null -> {
                     if (line.startsWith("http://") || line.startsWith("https://")) {
-                        out.add(pending.copy(url = line))
+                        val hMap = if (pendingHeaders.isNotEmpty()) {
+                            mapOf(line to pendingHeaders.toMap())
+                        } else {
+                            emptyMap()
+                        }
+                        out.add(pending.copy(url = line, headerMap = hMap))
                     }
                     pending = null
+                    pendingHeaders.clear()
                 }
             }
         }
@@ -91,10 +115,12 @@ object Parsers {
                 val allUrls = (existing.backupUrls + listOf(ch.url) + ch.backupUrls)
                     .distinct()
                     .filter { it.isNotBlank() && it != existing.url }
+                val mergedHeaders = existing.headerMap + ch.headerMap
                 map[k] = existing.copy(
                     logo = existing.logo.ifEmpty { ch.logo },
                     tvgId = existing.tvgId.ifEmpty { ch.tvgId },
-                    backupUrls = allUrls
+                    backupUrls = allUrls,
+                    headerMap = mergedHeaders
                 )
             }
         }
