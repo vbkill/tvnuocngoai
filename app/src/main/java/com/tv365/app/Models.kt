@@ -6,7 +6,8 @@ data class Channel(
     val logo: String,
     val group: String,
     val url: String,
-    val backupUrls: List<String> = emptyList()
+    val backupUrls: List<String> = emptyList(),
+    val headerMap: Map<String, Map<String, String>> = emptyMap()
 )
 
 data class EpgProgram(
