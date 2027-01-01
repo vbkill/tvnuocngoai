@@ -67,38 +67,40 @@ object Parsers {
         return Pair(out, epgUrl)
     }
 
+    fun baseChannelKey(name: String): String {
+        return name.lowercase(Locale.ROOT)
+            .replace(Regex("\\([^)]*\\)"), " ")
+            .replace(Regex("\\[[^]]*]"), " ")
+            .replace(Regex("\\b(fhd|hd|sd|uhd|4k|h265|hevc|vn|vietnam|live|backup|server\\s*\\d*)\\b"), " ")
+            .replace(Regex("[^\\p{L}\\p{Nd} ]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     fun mergePlaylists(primary: List<Channel>, secondary: List<Channel>): List<Channel> {
         val map = LinkedHashMap<String, Channel>()
-        fun keyOf(ch: Channel) = ch.name.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
 
-        for (ch in primary) {
-            val k = keyOf(ch)
+        fun addChannel(ch: Channel) {
+            val k = baseChannelKey(ch.name).ifEmpty {
+                ch.name.lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+            }
             val existing = map[k]
             if (existing == null) {
-                map[k] = ch
+                map[k] = ch.copy(backupUrls = ch.backupUrls.distinct().filter { it != ch.url })
             } else {
-                val backups = (existing.backupUrls + ch.url).distinct().filter { it != existing.url }
+                val allUrls = (existing.backupUrls + listOf(ch.url) + ch.backupUrls)
+                    .distinct()
+                    .filter { it.isNotBlank() && it != existing.url }
                 map[k] = existing.copy(
                     logo = existing.logo.ifEmpty { ch.logo },
                     tvgId = existing.tvgId.ifEmpty { ch.tvgId },
-                    backupUrls = backups
+                    backupUrls = allUrls
                 )
             }
         }
-        for (ch in secondary) {
-            val k = keyOf(ch)
-            val existing = map[k]
-            if (existing == null) {
-                map[k] = ch
-            } else {
-                val backups = (existing.backupUrls + ch.url).distinct().filter { it != existing.url }
-                map[k] = existing.copy(
-                    logo = existing.logo.ifEmpty { ch.logo },
-                    tvgId = existing.tvgId.ifEmpty { ch.tvgId },
-                    backupUrls = backups
-                )
-            }
-        }
+
+        primary.forEach(::addChannel)
+        secondary.forEach(::addChannel)
         return map.values.toList()
     }
 
