@@ -44,8 +44,12 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         private val M3U_SOURCES = listOf(
-            "https://raw.githubusercontent.com/vietng228/m3u/main/m3u.m3u",
-            "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u"
+            "https://raw.githubusercontent.com/khanh71/All-In-One-IPTV/main/http-iptv.m3u",
+            "https://iptv-org.github.io/iptv/countries/vn.m3u",
+            "https://dangdvd.github.io/IPTV.m3u",
+            "https://dangdvd.github.io/VietNgaTV.m3u",
+            "https://phuhdtv.github.io/vietngatv.m3u",
+            "https://raw.githubusercontent.com/vietng228/m3u/main/m3u.m3u"
         )
         private const val PREFS_NAME = "tv365_prefs"
         private const val KEY_FAVS = "fav_names"
@@ -270,11 +274,35 @@ class MainActivity : AppCompatActivity() {
         return urls.filter { it.isNotBlank() }
     }
 
-    private fun tryPlayUrl(url: String) {
+    private fun tryPlayUrl(url: String, headers: Map<String, String> = emptyMap()) {
         triedUrls.add(url)
-        player?.setMediaItem(MediaItem.fromUri(url))
+        val ua = headers["User-Agent"] ?: USER_AGENT
+        val props = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+        val dsFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(ua)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setAllowCrossProtocolRedirects(true)
+        if (props.isNotEmpty()) {
+            dsFactory.setDefaultRequestProperties(props)
+        }
+        val mediaSource = DefaultMediaSourceFactory(dsFactory).createMediaSource(MediaItem.fromUri(url))
+        player?.setMediaSource(mediaSource)
         player?.prepare()
         player?.playWhenReady = true
+    }
+
+    private fun findHeadersForUrl(ch: Channel, url: String): Map<String, String> {
+        ch.headerMap[url]?.let { return it }
+        val baseKey = Parsers.baseChannelKey(ch.name)
+        if (baseKey.isNotEmpty()) {
+            allChannels.forEach { other ->
+                if (Parsers.baseChannelKey(other.name) == baseKey) {
+                    other.headerMap[url]?.let { return it }
+                }
+            }
+        }
+        return emptyMap()
     }
 
     private fun fetchAllPlaylists(defaultEpg: String): Pair<List<Channel>, String> {
@@ -308,7 +336,7 @@ class MainActivity : AppCompatActivity() {
                 "Nguồn lỗi, đang tự chuyển nguồn dự phòng cho ${ch.name}...",
                 Toast.LENGTH_SHORT
             ).show()
-            tryPlayUrl(nextLocal)
+            tryPlayUrl(nextLocal, findHeadersForUrl(ch, nextLocal))
             return
         }
 
@@ -349,7 +377,7 @@ class MainActivity : AppCompatActivity() {
                         "Đã tìm thấy nguồn mới cho ${current.name}, đang phát...",
                         Toast.LENGTH_SHORT
                     ).show()
-                    tryPlayUrl(newlyFoundUrl)
+                    tryPlayUrl(newlyFoundUrl, findHeadersForUrl(current, newlyFoundUrl))
                 } else {
                     Toast.makeText(
                         this@MainActivity,
@@ -460,7 +488,7 @@ class MainActivity : AppCompatActivity() {
     private fun playChannel(ch: Channel) {
         triedUrls.clear()
         isSearchingFallbackSource = false
-        tryPlayUrl(ch.url)
+        tryPlayUrl(ch.url, findHeadersForUrl(ch, ch.url))
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(KEY_LAST_NAME, favKey(ch)).apply()
         showOsd(ch)
